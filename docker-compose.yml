@@ -1,0 +1,70 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: heartbeat-postgres
+    environment:
+      POSTGRES_DB: heartbeat_retention
+      POSTGRES_USER: heartbeat
+      POSTGRES_PASSWORD: heartbeat123
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U heartbeat"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: heartbeat-api
+    environment:
+      DATABASE_URL: postgresql://heartbeat:heartbeat123@postgres/heartbeat_retention?sslmode=disable
+      SENDGRID_API_KEY: ${SENDGRID_API_KEY}
+      SENDER_EMAIL: ${SENDER_EMAIL}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+      PORT: 3000
+      NODE_ENV: production
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: >
+      sh -c "
+        echo '⏳ Waiting for DB...' &&
+        until node -e \"require('pg').Client; console.log('OK')\" 2>/dev/null; do sleep 2; done &&
+        echo '🗄️  Running seed...' &&
+        node src/seed.js ||
+        true &&
+        echo '🚀 Starting API...' &&
+        node src/server.js
+      "
+    restart: unless-stopped
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: heartbeat-scheduler
+    environment:
+      DATABASE_URL: postgresql://heartbeat:heartbeat123@postgres/heartbeat_retention?sslmode=disable
+      SENDGRID_API_KEY: ${SENDGRID_API_KEY}
+      SENDER_EMAIL: ${SENDER_EMAIL}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+      HEARTBEAT_INTERVAL_HOURS: ${HEARTBEAT_INTERVAL_HOURS}
+      PROCESSOR_CRON_JOB: ${PROCESSOR_CRON_JOB}
+      NODE_ENV: production
+    depends_on:
+      - api
+    command: node src/scheduler.worker.js
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
